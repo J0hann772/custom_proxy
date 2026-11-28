@@ -1,0 +1,25 @@
+# Binaries & build artifacts
+service/bin/
+*.exe
+*.dll
+*.syso
+*.test
+*.out
+
+# Frontend & Wails
+ui/frontend/node_modules/
+ui/frontend/dist/
+ui/frontend/.vite/
+ui/frontend/package.json.md5
+ui/build/bin/
+
+# Local runtime config & DPAPI secrets
+*.local.json
+*.dpapi
+config.json
+
+# IDE & OS metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -426,6 +426,20 @@ export function App() {
             </div>
           )}
 
+          {status?.active_vpns && status.active_vpns.length > 0 && (
+            <div className="banner" style={{ borderColor: "var(--accent)", background: "rgba(59, 130, 246, 0.08)" }}>
+              <span>
+                <strong>Сторонний VPN активен:</strong> {status.active_vpns.join(", ")}.{" "}
+                CustomProxy работает параллельно и не отключает его.{" "}
+                {config?.global.strict_vpn_bypass_all
+                  ? `Все включённые прокси-правила идут напрямую через адаптер «${status.physical_interface || "LAN/Wi-Fi"}» в наш прокси без VPN.`
+                  : config?.global.strict_vpn_bypass_ai
+                  ? `Включённые ИИ-сервисы идут напрямую через адаптер «${status.physical_interface || "LAN/Wi-Fi"}» в наш прокси без VPN.`
+                  : "Защита от влияния VPN выключена в настройках."}
+              </span>
+            </div>
+          )}
+
           {config && nav === "ai" && (
             <div className="card-grid">
               {aiCards.map((card) => {
@@ -599,6 +613,53 @@ export function App() {
                   }
                 />
               </label>
+
+              <div className="card-title" style={{ marginTop: 8 }}>Защита от влияния стороннего VPN</div>
+
+              <label className="row" style={{ justifyContent: "space-between", cursor: "pointer" }}>
+                <div>
+                  <div>Только ИИ-сервисы строго через наш прокси (без VPN)</div>
+                  <div className="muted">
+                    Если ИИ-сервис включён, его трафик и DNS идут напрямую через физический адаптер в наш прокси. Сторонний VPN при этом не отключается.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.global.strict_vpn_bypass_ai}
+                  onChange={(e) =>
+                    void saveConfig({
+                      ...config,
+                      global: { ...config.global, strict_vpn_bypass_ai: e.target.checked }
+                    })
+                  }
+                />
+              </label>
+
+              <label className="row" style={{ justifyContent: "space-between", cursor: "pointer" }}>
+                <div>
+                  <div>Все включённые приложения и правила строго через наш прокси (без VPN)</div>
+                  <div className="muted">
+                    Весь трафик любых включённых правил с действием «Через прокси» (ИИ-сервисы и приложения) идёт строго через наш прокси в обход стороннего VPN.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.global.strict_vpn_bypass_all}
+                  onChange={(e) =>
+                    void saveConfig({
+                      ...config,
+                      global: { ...config.global, strict_vpn_bypass_all: e.target.checked }
+                    })
+                  }
+                />
+              </label>
+
+              <div className="muted mono" style={{ fontSize: 11.5 }}>
+                Физический адаптер: {status?.physical_interface || "не определён"} · Сторонние VPN:{" "}
+                {status?.active_vpns && status.active_vpns.length > 0
+                  ? status.active_vpns.join(", ")
+                  : "не обнаружены"}
+              </div>
 
               <label className="row" style={{ justifyContent: "space-between" }}>
                 <span>Блокировать IPv6 на проксируемых маршрутах</span>

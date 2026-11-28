@@ -20,6 +20,10 @@ const matchTypeLabel: Record<string, string> = {
   msix_family: "Microsoft Store (MSIX)"
 };
 
+function itemRowKey(it: AppMatchItem): string {
+  return `${it.match_type}:${it.value.trim().toLowerCase()}`;
+}
+
 function summarizeRuleButton(r: RoutingRule) {
   if (r.apps.mode === "any" || !r.apps.items || r.apps.items.length === 0) {
     if (r.targets.ai_pack) return "Подробнее (домены)";
@@ -46,10 +50,43 @@ export function RulesView({
   const [overIdx, setOverIdx] = useState<number | null>(null);
   const dragIdxRef = useRef<number | null>(null);
   const overIdxRef = useRef<number | null>(null);
+  const [draftApps, setDraftApps] = useState<Record<string, RoutingRule["apps"]>>({});
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const pendingSaveRef = useRef<AppConfig | null>(null);
+  const flushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     api.getAIPacks().then(setAIPacks).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    setSelectedKeys(new Set());
+  }, [detailsRuleId]);
+
+  useEffect(() => {
+    return () => {
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+      }
+    };
+  }, []);
+
+  async function flushPendingSave() {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const nextCfg = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (!nextCfg) return;
+    try {
+      await onConfigChange(nextCfg);
+    } finally {
+      if (!pendingSaveRef.current) {
+        setDraftApps({});
+      }
+    }
+  }
 
   useEffect(() => {
     if (!focusRuleId) return;
@@ -59,7 +96,15 @@ export function RulesView({
     }
   }, [focusRuleId, config.rules, onFocusRuleHandled]);
 
-  const detailsRule = config.rules.find((r) => r.id === detailsRuleId) || null;
+  const effectiveRules = useMemo(
+    () =>
+      config.rules.map((r) =>
+        draftApps[r.id] ? { ...r, apps: draftApps[r.id] } : r
+      ),
+    [config.rules, draftApps]
+  );
+
+  const detailsRule = effectiveRules.find((r) => r.id === detailsRuleId) || null;
 
   useEffect(() => {
     if (detailsRule) {
@@ -155,28 +200,71 @@ export function RulesView({
     await onConfigChange({ ...config, rules });
   }
 
-  async function removeAppItem(ruleId: string, idx: number) {
-    const rules = config.rules.map((r) => {
-      if (r.id !== ruleId || !r.apps.items) return r;
-      const removed = r.apps.items[idx];
-      const nextItems = r.apps.items.filter((_, i) => i !== idx);
-      let nextIgnored = r.apps.ignored_children ? [...r.apps.ignored_children] : [];
-      if (removed?.auto_child && removed.value) {
-        const lower = removed.value.trim().toLowerCase();
-        if (!nextIgnored.some((x) => x.trim().toLowerCase() === lower)) {
-          nextIgnored.push(removed.value);
+  function removeAppItems(ruleId: string, keysToRemove: Set<string>, immediate: boolean) {
+    if (keysToRemove.size === 0) return;
+    const baseCfg = pendingSaveRef.current ?? config;
+    let updatedApps: RoutingRule["apps"] | undefined;
+    const nextRules = baseCfg.rules.map((r) => {
+      const currentApps = r.apps;
+      if (r.id !== ruleId || !currentApps.items) return r;
+      const nextItems: AppMatchItem[] = [];
+      const nextIgnored = currentApps.ignored_children ? [...currentApps.ignored_children] : [];
+      const ignoredLower = new Set(nextIgnored.map((x) => x.trim().toLowerCase()));
+      for (const it of currentApps.items) {
+        if (keysToRemove.has(itemRowKey(it))) {
+          if (it.auto_child && it.value) {
+            const lower = it.value.trim().toLowerCase();
+            if (!ignoredLower.has(lower)) {
+              ignoredLower.add(lower);
+              nextIgnored.push(it.value);
+            }
+          }
+        } else {
+          nextItems.push(it);
         }
       }
-      return {
-        ...r,
-        apps: {
-          ...r.apps,
-          items: nextItems,
-          ignored_children: nextIgnored.length > 0 ? nextIgnored : undefined
-        }
+      // Keep at least one item in a match_list rule
+      if (nextItems.length === 0 && currentApps.items.length > 0) {
+        nextItems.push(currentApps.items[0]);
+      }
+      updatedApps = {
+        ...currentApps,
+        items: nextItems,
+        ignored_children: nextIgnored.length > 0 ? nextIgnored : undefined
       };
+      return { ...r, apps: updatedApps };
     });
-    await onConfigChange({ ...config, rules });
+
+    if (updatedApps) {
+      setDraftApps((prev) => ({ ...prev, [ruleId]: updatedApps! }));
+    }
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(prev);
+      for (const k of keysToRemove) next.delete(k);
+      return next;
+    });
+
+    const nextCfg: AppConfig = { ...baseCfg, rules: nextRules };
+    pendingSaveRef.current = nextCfg;
+
+    if (immediate) {
+      void flushPendingSave();
+      return;
+    }
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+    }
+    flushTimerRef.current = window.setTimeout(() => {
+      void flushPendingSave();
+    }, 220);
+  }
+
+  function removeAllAutoChildren(rule: RoutingRule) {
+    const childKeys = new Set(
+      (rule.apps.items || []).filter((it) => it.auto_child).map((it) => itemRowKey(it))
+    );
+    removeAppItems(rule.id, childKeys, true);
   }
 
   async function changeOutbound(id: string, outboundId: string) {
@@ -315,7 +403,7 @@ export function RulesView({
             </tr>
           </thead>
           <tbody>
-            {config.rules.map((r, idx) => {
+            {effectiveRules.map((r, idx) => {
               const outVal =
                 r.action.type === "direct"
                   ? "__direct__"
@@ -411,7 +499,13 @@ export function RulesView({
           <div className="modal" style={{ width: 680 }}>
             <div className="modal-header">
               <span>Отслеживается: {detailsRule.name}</span>
-              <button className="btn sm" onClick={() => setDetailsRuleId(null)}>
+              <button
+                className="btn sm"
+                onClick={() => {
+                  void flushPendingSave();
+                  setDetailsRuleId(null);
+                }}
+              >
                 <X size={14} strokeWidth={1.6} />
               </button>
             </div>
@@ -455,18 +549,67 @@ export function RulesView({
                 </div>
               ) : (
                 <>
-                  <label className="row muted" style={{ cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(detailsRule.apps.include_children)}
-                      onChange={() => void toggleIncludeChildren(detailsRule.id)}
-                    />
-                    Включать дочерние процессы (автопоиск подпроцессов в фоне)
-                  </label>
-                  <div className="table-wrap">
+                  <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                    <label className="row muted" style={{ cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(detailsRule.apps.include_children)}
+                        onChange={() => void toggleIncludeChildren(detailsRule.id)}
+                      />
+                      Включать дочерние процессы (автопоиск подпроцессов в фоне)
+                    </label>
+                    <div className="row" style={{ gap: 6 }}>
+                      {selectedKeys.size > 0 && (
+                        <button
+                          className="btn sm danger"
+                          onClick={() => removeAppItems(detailsRule.id, selectedKeys, true)}
+                        >
+                          <Trash2 size={12} strokeWidth={1.6} /> Удалить выбранные ({selectedKeys.size})
+                        </button>
+                      )}
+                      {detailsRule.apps.items.some((it) => it.auto_child) && (
+                        <button
+                          className="btn sm danger"
+                          onClick={() => removeAllAutoChildren(detailsRule)}
+                        >
+                          <Trash2 size={12} strokeWidth={1.6} /> Удалить все дочерние (
+                          {detailsRule.apps.items.filter((it) => it.auto_child).length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="table-wrap" style={{ maxHeight: 320, overflowY: "auto" }}>
                     <table className="table-compact">
                       <thead>
                         <tr>
+                          <th style={{ width: 28 }}>
+                            {detailsRule.apps.items.some((it) => it.auto_child) && (
+                              <input
+                                type="checkbox"
+                                title="Выбрать все дочерние"
+                                checked={
+                                  detailsRule.apps.items.filter((it) => it.auto_child).length > 0 &&
+                                  detailsRule.apps.items
+                                    .filter((it) => it.auto_child)
+                                    .every((it) => selectedKeys.has(itemRowKey(it)))
+                                }
+                                onChange={(e) => {
+                                  const childKeys = detailsRule.apps.items!
+                                    .filter((it) => it.auto_child)
+                                    .map((it) => itemRowKey(it));
+                                  setSelectedKeys((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) {
+                                      for (const k of childKeys) next.add(k);
+                                    } else {
+                                      for (const k of childKeys) next.delete(k);
+                                    }
+                                    return next;
+                                  });
+                                }}
+                              />
+                            )}
+                          </th>
                           <th>Процесс</th>
                           <th>Тип</th>
                           <th>Путь / Маска</th>
@@ -474,45 +617,71 @@ export function RulesView({
                         </tr>
                       </thead>
                       <tbody>
-                        {detailsRule.apps.items.map((it, i) => (
-                          <tr key={`${it.match_type}-${it.value}-${i}`}>
-                            <td style={{ fontWeight: 500 }}>
-                              <div className="row" style={{ gap: 6 }}>
-                                <span>{it.label || it.value.split("\\").pop() || it.value}</span>
-                                {it.auto_child && (
-                                  <span
-                                    className="badge blue"
-                                    title="Автоматически добавлен фоновым наблюдателем как дочерний процесс"
-                                  >
-                                    Дочерний
-                                  </span>
+                        {detailsRule.apps.items.map((it) => {
+                          const rk = itemRowKey(it);
+                          const hasMultiple = Boolean(
+                            detailsRule.apps.items && detailsRule.apps.items.length > 1
+                          );
+                          const isLastRemaining =
+                            !selectedKeys.has(rk) &&
+                            (detailsRule.apps.items?.filter((x) => !selectedKeys.has(itemRowKey(x))).length ?? 0) <= 1;
+                          return (
+                            <tr key={rk}>
+                              <td>
+                                {hasMultiple && (
+                                  <input
+                                    type="checkbox"
+                                    disabled={isLastRemaining}
+                                    checked={selectedKeys.has(rk)}
+                                    onChange={(e) => {
+                                      setSelectedKeys((prev) => {
+                                        const next = new Set(prev);
+                                        if (e.target.checked) next.add(rk);
+                                        else next.delete(rk);
+                                        return next;
+                                      });
+                                    }}
+                                  />
                                 )}
-                              </div>
-                            </td>
-                            <td>
-                              <span className="badge">
-                                {matchTypeLabel[it.match_type] || it.match_type}
-                              </span>
-                            </td>
-                            <td
-                              className="mono muted"
-                              style={{ whiteSpace: "normal", wordBreak: "break-all" }}
-                            >
-                              {it.value}
-                            </td>
-                            <td>
-                              {detailsRule.apps.items && detailsRule.apps.items.length > 1 && (
-                                <button
-                                  className="btn sm danger"
-                                  title="Убрать из списка"
-                                  onClick={() => void removeAppItem(detailsRule.id, i)}
-                                >
-                                  <Trash2 size={12} strokeWidth={1.6} />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                              <td style={{ fontWeight: 500 }}>
+                                <div className="row" style={{ gap: 6 }}>
+                                  <span>{it.label || it.value.split("\\").pop() || it.value}</span>
+                                  {it.auto_child && (
+                                    <span
+                                      className="badge blue"
+                                      title="Автоматически добавлен фоновым наблюдателем как дочерний процесс"
+                                    >
+                                      Дочерний
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td>
+                                <span className="badge">
+                                  {matchTypeLabel[it.match_type] || it.match_type}
+                                </span>
+                              </td>
+                              <td
+                                className="mono muted"
+                                style={{ whiteSpace: "normal", wordBreak: "break-all" }}
+                              >
+                                {it.value}
+                              </td>
+                              <td>
+                                {hasMultiple && (
+                                  <button
+                                    className="btn sm danger"
+                                    title="Убрать из списка"
+                                    onClick={() => removeAppItems(detailsRule.id, new Set([rk]), false)}
+                                  >
+                                    <Trash2 size={12} strokeWidth={1.6} />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

@@ -3,6 +3,8 @@ export interface GlobalConfig {
   auto_reconnect_on_boot: boolean;
   proxy_enabled: boolean;
   strict_kill_switch: boolean;
+  strict_vpn_bypass_ai: boolean;
+  strict_vpn_bypass_all: boolean;
   block_ipv6_on_proxy: boolean;
   block_stun_webrtc: boolean;
   fake_ip_enabled: boolean;
@@ -126,6 +128,8 @@ export interface RuntimeStatus {
   running: boolean;
   kill_switch_active: boolean;
   tun_interface: string;
+  physical_interface?: string;
+  active_vpns?: string[];
   last_error?: string;
   freeze_states: FreezeStatusSnapshot[];
   active_conns: number;

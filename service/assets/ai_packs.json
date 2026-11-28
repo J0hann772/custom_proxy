@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "anthropic_claude",
+      "name": "Claude (Anthropic)",
+      "description": "Web claude.ai, API, Console, auth and telemetry dependencies",
+      "domain_suffixes": [
+        "claude.ai",
+        "anthropic.com",
+        "claude.com",
+        "claudeusercontent.com",
+        "statsigapi.net",
+        "featuregates.org"
+      ],
+      "domains": [
+        "challenges.cloudflare.com"
+      ],
+      "health_check_url": "https://claude.ai/"
+    },
+    {
+      "id": "openai_chatgpt",
+      "name": "ChatGPT (OpenAI)",
+      "description": "Web chatgpt.com, OpenAI API, auth0/auth, CDN assets, Sora",
+      "domain_suffixes": [
+        "chatgpt.com",
+        "openai.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "sora.com",
+        "livekit.cloud"
+      ],
+      "domains": [
+        "auth0.openai.com",
+        "ab.chatgpt.com"
+      ],
+      "health_check_url": "https://chatgpt.com/"
+    },
+    {
+      "id": "google_gemini",
+      "name": "Gemini & AI Studio (Google)",
+      "description": "Gemini web, Google AI Studio, NotebookLM, Gemini API",
+      "domain_suffixes": [
+        "gemini.google.com",
+        "aistudio.google.com",
+        "generativelanguage.googleapis.com",
+        "aisandbox-pa.googleapis.com",
+        "notebooklm.google.com",
+        "deepmind.google",
+        "bard.google.com"
+      ],
+      "domains": [
+        "alkalimakersuite-pa.clients6.google.com",
+        "proactivebackend-pa.googleapis.com",
+        "waa-pa.clients6.google.com"
+      ],
+      "health_check_url": "https://gemini.google.com/"
+    },
+    {
+      "id": "cursor_ai",
+      "name": "Cursor AI",
+      "description": "Cursor editor API, auth and model endpoints",
+      "domain_suffixes": [
+        "cursor.sh",
+        "cursor.com",
+        "cursor-cdn.com"
+      ],
+      "domains": [],
+      "health_check_url": "https://api2.cursor.sh/"
+    }
+  ]
+}

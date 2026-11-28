@@ -1,0 +1,240 @@
+{
+  "version": 2,
+  "apps": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity 2.0",
+      "category": "ai_client",
+      "note": "IDE, language_server и CLI-агенты",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe",
+        "%ProgramFiles%\\Antigravity\\Antigravity.exe"
+      ],
+      "extra_paths": [
+        "%LOCALAPPDATA%\\Programs\\antigravity\\resources\\bin\\language_server.exe",
+        "%ProgramFiles%\\Antigravity\\resources\\bin\\language_server.exe",
+        "%LOCALAPPDATA%\\Programs\\antigravity\\resources\\bin\\gemini.exe",
+        "%USERPROFILE%\\.local\\bin\\gemini.exe"
+      ],
+      "extra_process_names": ["gemini.exe"],
+      "msix_prefixes": [],
+      "registry_app_names": ["Antigravity.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe"
+    },
+    {
+      "id": "antigravity_ide",
+      "name": "Antigravity IDE",
+      "category": "ide",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\Antigravity IDE\\Antigravity IDE.exe",
+        "%ProgramFiles%\\Antigravity IDE\\Antigravity IDE.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["Antigravity IDE.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\Antigravity IDE\\Antigravity IDE.exe"
+    },
+    {
+      "id": "antigravity_cli",
+      "name": "Antigravity CLI (agy)",
+      "category": "cli",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\agy\\bin\\agy.exe",
+        "%USERPROFILE%\\.gemini\\bin\\agy.exe",
+        "%LOCALAPPDATA%\\Programs\\antigravity\\bin\\agy.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["agy.exe"],
+      "path_binaries": ["agy.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\agy\\bin\\agy.exe"
+    },
+    {
+      "id": "gemini_app",
+      "name": "Google Gemini (gemini.exe)",
+      "category": "ai_client",
+      "note": "Официальный клиент Gemini Desktop или Gemini CLI",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
+        "%LOCALAPPDATA%\\Programs\\Google\\Gemini\\Gemini.exe",
+        "%LOCALAPPDATA%\\Google\\Gemini\\app-*\\gemini.exe",
+        "%ProgramFiles%\\Google\\Gemini\\Gemini.exe",
+        "%USERPROFILE%\\.local\\bin\\gemini.exe"
+      ],
+      "msix_prefixes": ["Google.Gemini"],
+      "registry_app_names": ["gemini.exe", "Gemini.exe"],
+      "path_binaries": ["gemini.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe"
+    },
+    {
+      "id": "claude_desktop",
+      "name": "Claude Desktop",
+      "category": "ai_client",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\AnthropicClaude\\app-*\\claude.exe",
+        "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe"
+      ],
+      "msix_prefixes": ["Claude_"],
+      "registry_app_names": ["claude.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\AnthropicClaude\\app-*\\claude.exe"
+    },
+    {
+      "id": "claude_cli",
+      "name": "Claude Code CLI",
+      "category": "cli",
+      "include_children_default": true,
+      "standard_paths": [
+        "%USERPROFILE%\\.local\\bin\\claude.exe",
+        "%LOCALAPPDATA%\\Programs\\claude\\claude.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": [],
+      "path_binaries": ["claude.exe"],
+      "recommended_pattern": "%USERPROFILE%\\.local\\bin\\claude.exe"
+    },
+    {
+      "id": "chatgpt_desktop",
+      "name": "ChatGPT Desktop",
+      "category": "ai_client",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
+      ],
+      "msix_prefixes": ["OpenAI.ChatGPT-Desktop_"],
+      "registry_app_names": ["ChatGPT.exe"],
+      "recommended_pattern": ""
+    },
+    {
+      "id": "cursor_ide",
+      "name": "Cursor IDE",
+      "category": "ide",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe",
+        "%ProgramFiles%\\cursor\\Cursor.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["Cursor.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"
+    },
+    {
+      "id": "windsurf_ide",
+      "name": "Windsurf IDE",
+      "category": "ide",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\windsurf\\Windsurf.exe",
+        "%ProgramFiles%\\Windsurf\\Windsurf.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["Windsurf.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\windsurf\\Windsurf.exe"
+    },
+    {
+      "id": "cherry_studio",
+      "name": "Cherry Studio",
+      "category": "ai_client",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\Cherry Studio\\Cherry Studio.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["Cherry Studio.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\Cherry Studio\\Cherry Studio.exe"
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "category": "ide",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe",
+        "%ProgramFiles%\\Microsoft VS Code\\Code.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["Code.exe"],
+      "recommended_pattern": ""
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity Desktop",
+      "category": "ai_client",
+      "include_children_default": true,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Programs\\Perplexity\\Perplexity.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["Perplexity.exe"],
+      "recommended_pattern": "%LOCALAPPDATA%\\Programs\\Perplexity\\Perplexity.exe"
+    },
+    {
+      "id": "chrome",
+      "name": "Google Chrome",
+      "category": "browser",
+      "include_children_default": false,
+      "standard_paths": [
+        "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe",
+        "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe",
+        "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["chrome.exe"],
+      "recommended_pattern": ""
+    },
+    {
+      "id": "msedge",
+      "name": "Microsoft Edge",
+      "category": "browser",
+      "include_children_default": false,
+      "standard_paths": [
+        "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe",
+        "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["msedge.exe"],
+      "recommended_pattern": ""
+    },
+    {
+      "id": "firefox",
+      "name": "Mozilla Firefox",
+      "category": "browser",
+      "include_children_default": false,
+      "standard_paths": [
+        "%ProgramFiles%\\Mozilla Firefox\\firefox.exe",
+        "%ProgramFiles(x86)%\\Mozilla Firefox\\firefox.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["firefox.exe"],
+      "recommended_pattern": ""
+    },
+    {
+      "id": "brave",
+      "name": "Brave Browser",
+      "category": "browser",
+      "include_children_default": false,
+      "standard_paths": [
+        "%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["brave.exe"],
+      "recommended_pattern": ""
+    },
+    {
+      "id": "yandex_browser",
+      "name": "Yandex Browser",
+      "category": "browser",
+      "include_children_default": false,
+      "standard_paths": [
+        "%LOCALAPPDATA%\\Yandex\\YandexBrowser\\Application\\browser.exe",
+        "%ProgramFiles(x86)%\\Yandex\\YandexBrowser\\Application\\browser.exe"
+      ],
+      "msix_prefixes": [],
+      "registry_app_names": ["browser.exe"],
+      "recommended_pattern": ""
+    }
+  ]
+}

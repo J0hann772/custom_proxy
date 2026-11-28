@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -60,10 +61,14 @@ type Server struct {
 	listener    net.Listener
 	cancelFunc  context.CancelFunc
 	onShutdown  func()
-	childMu     sync.Mutex
-	scanMu      sync.Mutex
-	childSeq    uint64
-	childEvents []ChildProcessEvent
+	childMu       sync.Mutex
+	scanMu        sync.Mutex
+	netMu         sync.Mutex
+	childSeq      uint64
+	childEvents   []ChildProcessEvent
+	lastPhysIF    string
+	lastHasExtVPN bool
+	lastNetCheck  time.Time
 }
 
 func NewServer(cfgPath string, cfg config.AppConfig, manager *core.Manager) *Server {
@@ -161,6 +166,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 func (s *Server) dispatch(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
 	switch method {
 	case "get_status":
+		s.maybeRefreshNetwork()
 		return s.manager.Status(), nil
 
 	case "get_config":
@@ -204,15 +210,25 @@ func (s *Server) dispatch(ctx context.Context, method string, rawParams json.Raw
 			s.mu.Unlock()
 			return nil, err
 		}
+		prevCfg := s.cfg
 		s.cfg = merged
 		wasRunning := s.manager.Status().Running
 		s.mu.Unlock()
 
 		if wasRunning {
-			if err := s.StartCore(); err != nil {
-				return nil, err
+			if dirtyIDs, hotOK := hotChildRuleUpdates(prevCfg, merged); hotOK {
+				rsDir := s.childRuleSetDir()
+				childPaths := collectRuleChildPaths(merged, discovery.ResolveChildProcesses(merged))
+				for _, ruleID := range dirtyIDs {
+					_, _ = rules.WriteChildRuleSetFile(rsDir, ruleID, childPaths[ruleID])
+				}
+				_ = s.manager.UpdateWFP(merged, childPaths)
+			} else {
+				if err := s.StartCore(); err != nil {
+					return nil, err
+				}
+				go s.scanAndApplyChildProcesses()
 			}
-			go s.scanAndApplyChildProcesses()
 		}
 		return s.cfg.RedactedCopy(), nil
 
@@ -448,24 +464,88 @@ func (s *Server) StartCore() error {
 		}
 	}
 	childPaths := collectRuleChildPaths(cfg, discovery.ResolveChildProcesses(cfg))
+	netSnap := s.refreshNetwork(cfg.Global.TunInterfaceName, true)
 
 	return s.manager.Start(cfg, rules.CompileContext{
 		ResolvedMSIXPaths: msixMap,
 		ChildProcessPaths: childPaths,
 		ChildRuleSetDir:   s.childRuleSetDir(),
+		PhysicalInterface: netSnap.PhysicalInterface,
+		HasExternalVPN:    len(netSnap.ActiveVPNs) > 0,
 	})
+}
+
+func (s *Server) refreshNetwork(tunName string, commitBaseline bool) discovery.NetworkSnapshot {
+	snap, err := discovery.DetectNetwork(tunName)
+	if err != nil {
+		return discovery.NetworkSnapshot{}
+	}
+	s.netMu.Lock()
+	s.lastNetCheck = time.Now()
+	if commitBaseline {
+		s.lastPhysIF = snap.PhysicalInterface
+		s.lastHasExtVPN = len(snap.ActiveVPNs) > 0
+	}
+	s.netMu.Unlock()
+	s.manager.SetNetworkSnapshot(snap.PhysicalInterface, snap.ActiveVPNs)
+	return snap
+}
+
+func (s *Server) maybeRefreshNetwork() {
+	s.netMu.Lock()
+	due := s.lastNetCheck.IsZero() || time.Since(s.lastNetCheck) >= 3*time.Second
+	s.netMu.Unlock()
+	if !due {
+		return
+	}
+	s.mu.Lock()
+	tunName := s.cfg.Global.TunInterfaceName
+	s.mu.Unlock()
+	s.refreshNetwork(tunName, false)
 }
 
 func (s *Server) watchChildProcesses(ctx context.Context) {
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
+	tickCount := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			s.scanAndApplyChildProcesses()
+			tickCount++
+			if tickCount%3 == 0 {
+				s.checkNetworkShift()
+			}
 		}
+	}
+}
+
+func (s *Server) checkNetworkShift() {
+	if !s.manager.Status().Running {
+		s.maybeRefreshNetwork()
+		return
+	}
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+
+	snap := s.refreshNetwork(cfg.Global.TunInterfaceName, false)
+	hasExt := len(snap.ActiveVPNs) > 0
+
+	s.netMu.Lock()
+	prevPhys := s.lastPhysIF
+	prevExt := s.lastHasExtVPN
+	s.netMu.Unlock()
+
+	extChanged := hasExt != prevExt
+	physChanged := (cfg.Global.StrictVPNBypassAI || cfg.Global.StrictVPNBypassAll) &&
+		snap.PhysicalInterface != "" &&
+		!strings.EqualFold(snap.PhysicalInterface, prevPhys)
+
+	if extChanged || physChanged {
+		_ = s.StartCore()
 	}
 }
 
@@ -583,11 +663,65 @@ func (s *Server) childEventsSince(sinceSeq uint64) []ChildProcessEvent {
 	return out
 }
 
+func hotChildRuleUpdates(prev, next config.AppConfig) ([]string, bool) {
+	if !reflect.DeepEqual(prev.Global, next.Global) ||
+		!reflect.DeepEqual(prev.Outbounds, next.Outbounds) ||
+		!reflect.DeepEqual(prev.Subscriptions, next.Subscriptions) ||
+		len(prev.Rules) != len(next.Rules) {
+		return nil, false
+	}
+	var dirtyIDs []string
+	for i := range prev.Rules {
+		rp := prev.Rules[i]
+		rn := next.Rules[i]
+		if rp.ID != rn.ID || rp.Source != rn.Source || rp.Name != rn.Name || rp.Enabled != rn.Enabled ||
+			!reflect.DeepEqual(rp.Targets, rn.Targets) ||
+			!reflect.DeepEqual(rp.Action, rn.Action) ||
+			rp.Apps.Mode != rn.Apps.Mode ||
+			rp.Apps.IncludeChildren != rn.Apps.IncludeChildren ||
+			!reflect.DeepEqual(rp.Apps.PresetIDs, rn.Apps.PresetIDs) {
+			return nil, false
+		}
+		if reflect.DeepEqual(rp.Apps, rn.Apps) {
+			continue
+		}
+		// Only hot-reload when dynamic child rule-set is active and non-auto_child items stayed identical.
+		if !rp.Enabled || !rp.Apps.IncludeChildren || rp.Apps.Mode == "" || rp.Apps.Mode == "any" {
+			return nil, false
+		}
+		if !nonAutoChildItemsEqual(rp.Apps.Items, rn.Apps.Items) {
+			return nil, false
+		}
+		dirtyIDs = append(dirtyIDs, rn.ID)
+	}
+	return dirtyIDs, true
+}
+
+func nonAutoChildItemsEqual(a, b []config.AppMatchItem) bool {
+	filter := func(items []config.AppMatchItem) []config.AppMatchItem {
+		var out []config.AppMatchItem
+		for _, it := range items {
+			if !it.AutoChild {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+	return reflect.DeepEqual(filter(a), filter(b))
+}
+
 func collectRuleChildPaths(cfg config.AppConfig, liveChildren map[string][]string) map[string][]string {
 	out := make(map[string][]string, len(liveChildren))
 	for _, r := range cfg.Rules {
 		if !r.Enabled || !r.Apps.IncludeChildren {
 			continue
+		}
+		ignoredSet := make(map[string]struct{}, len(r.Apps.IgnoredChildren))
+		for _, ig := range r.Apps.IgnoredChildren {
+			clean := strings.ToLower(filepath.Clean(rules.ExpandWindowsEnv(ig)))
+			if clean != "" {
+				ignoredSet[clean] = struct{}{}
+			}
 		}
 		seen := make(map[string]struct{})
 		var paths []string
@@ -595,7 +729,10 @@ func collectRuleChildPaths(cfg config.AppConfig, liveChildren map[string][]strin
 			if p == "" {
 				return
 			}
-			k := strings.ToLower(p)
+			k := strings.ToLower(filepath.Clean(p))
+			if _, ignored := ignoredSet[k]; ignored {
+				return
+			}
 			if _, ok := seen[k]; ok {
 				return
 			}

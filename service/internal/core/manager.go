@@ -22,13 +22,15 @@ import (
 )
 
 type RuntimeStatus struct {
-	Running          bool                    `json:"running"`
-	KillSwitchActive bool                    `json:"kill_switch_active"`
-	TunInterface     string                  `json:"tun_interface"`
-	LastError        string                  `json:"last_error,omitempty"`
-	FreezeStates     []freeze.StatusSnapshot `json:"freeze_states"`
-	ActiveConns      int                     `json:"active_conns"`
-	ChildEventSeq    uint64                  `json:"child_event_seq,omitempty"`
+	Running           bool                    `json:"running"`
+	KillSwitchActive  bool                    `json:"kill_switch_active"`
+	TunInterface      string                  `json:"tun_interface"`
+	PhysicalInterface string                  `json:"physical_interface,omitempty"`
+	ActiveVPNs        []string                `json:"active_vpns,omitempty"`
+	LastError         string                  `json:"last_error,omitempty"`
+	FreezeStates      []freeze.StatusSnapshot `json:"freeze_states"`
+	ActiveConns       int                     `json:"active_conns"`
+	ChildEventSeq     uint64                  `json:"child_event_seq,omitempty"`
 }
 
 // Manager orchestrates sing-box, Wintun, Freeze engines, WFP Kill-Switch, and ConnectionTracker.
@@ -40,6 +42,8 @@ type Manager struct {
 	engines       map[string]*freeze.Engine
 	running       bool
 	tunName       string
+	physicalIF    string
+	activeVPNs    []string
 	lastErr       string
 	childEventSeq uint64
 }
@@ -55,6 +59,13 @@ func NewManager() *Manager {
 func (m *Manager) SetChildEventSeq(seq uint64) {
 	m.mu.Lock()
 	m.childEventSeq = seq
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetNetworkSnapshot(physicalIF string, activeVPNs []string) {
+	m.mu.Lock()
+	m.physicalIF = physicalIF
+	m.activeVPNs = append([]string(nil), activeVPNs...)
 	m.mu.Unlock()
 }
 
@@ -117,20 +128,25 @@ func (m *Manager) Start(cfg config.AppConfig, cctx rules.CompileContext) error {
 	m.boxInst = inst
 	m.running = true
 	m.tunName = cfg.Global.TunInterfaceName
+	m.physicalIF = cctx.PhysicalInterface
 	m.lastErr = ""
 
-	// Apply WFP Fail-Closed Kill Switch if enabled
-	if cfg.Global.StrictKillSwitch {
+	// Apply WFP Fail-Closed Kill Switch / strict VPN bypass if enabled
+	if needsWFPProtection(cfg.Global) {
 		m.applyWFPLocked(cfg, cctx.ChildProcessPaths)
 	}
 	return nil
+}
+
+func needsWFPProtection(g config.GlobalConfig) bool {
+	return g.StrictKillSwitch || g.StrictVPNBypassAI || g.StrictVPNBypassAll
 }
 
 // UpdateWFP atomically updates WFP filters when background child process discovery adds new executables.
 func (m *Manager) UpdateWFP(cfg config.AppConfig, childPaths map[string][]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.running || !cfg.Global.StrictKillSwitch {
+	if !m.running || !needsWFPProtection(cfg.Global) {
 		return nil
 	}
 	return m.applyWFPLocked(cfg, childPaths)
@@ -169,6 +185,9 @@ func collectProtectedExes(cfg config.AppConfig, childPaths map[string][]string) 
 	}
 	for _, r := range cfg.Rules {
 		if !r.Enabled || r.Action.Type != config.ActionProxy || r.Action.OutboundID == "" {
+			continue
+		}
+		if !cfg.Global.StrictKillSwitch && !cfg.Global.StrictVPNBypassAll && cfg.Global.StrictVPNBypassAI && r.Source != "ai_card" {
 			continue
 		}
 		for _, item := range r.Apps.Items {
@@ -227,13 +246,15 @@ func (m *Manager) Status() RuntimeStatus {
 		}
 	}
 	return RuntimeStatus{
-		Running:          m.running,
-		KillSwitchActive: m.wfp.Active(),
-		TunInterface:     m.tunName,
-		LastError:        m.lastErr,
-		FreezeStates:     states,
-		ActiveConns:      activeCount,
-		ChildEventSeq:    m.childEventSeq,
+		Running:           m.running,
+		KillSwitchActive:  m.wfp.Active(),
+		TunInterface:      m.tunName,
+		PhysicalInterface: m.physicalIF,
+		ActiveVPNs:        append([]string(nil), m.activeVPNs...),
+		LastError:         m.lastErr,
+		FreezeStates:      states,
+		ActiveConns:       activeCount,
+		ChildEventSeq:     m.childEventSeq,
 	}
 }
 

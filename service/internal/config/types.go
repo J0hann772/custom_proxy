@@ -17,6 +17,8 @@ type GlobalConfig struct {
 	AutoReconnectOnBoot   bool   `json:"auto_reconnect_on_boot"`
 	ProxyEnabled          bool   `json:"proxy_enabled"`
 	StrictKillSwitch      bool   `json:"strict_kill_switch"`
+	StrictVPNBypassAI     bool   `json:"strict_vpn_bypass_ai"`
+	StrictVPNBypassAll    bool   `json:"strict_vpn_bypass_all"`
 	BlockIPv6OnProxy      bool   `json:"block_ipv6_on_proxy"`
 	BlockSTUNWebRTC       bool   `json:"block_stun_webrtc"`
 	FakeIPEnabled         bool   `json:"fake_ip_enabled"`
@@ -34,6 +36,8 @@ func DefaultGlobalConfig() GlobalConfig {
 		AutoReconnectOnBoot:   true,
 		ProxyEnabled:          false,
 		StrictKillSwitch:      true,
+		StrictVPNBypassAI:     true,
+		StrictVPNBypassAll:    false,
 		BlockIPv6OnProxy:      true,
 		BlockSTUNWebRTC:       true,
 		FakeIPEnabled:         true,
@@ -378,7 +382,9 @@ func LoadConfig(path string) (AppConfig, error) {
 		}
 		return AppConfig{}, err
 	}
-	var cfg AppConfig
+	cfg := AppConfig{
+		Global: DefaultGlobalConfig(),
+	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return AppConfig{}, fmt.Errorf("parse config: %w", err)
 	}

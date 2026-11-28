@@ -10,6 +10,7 @@ import (
 
 	"github.com/sagernet/sing-box/include"
 	sblog "github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
 )
 
@@ -94,5 +95,115 @@ func TestCompileSingBoxOptionsAndGlob(t *testing.T) {
 	defer rsInst.Close()
 	if !rsInst.Metadata().ContainsProcessRule {
 		t.Fatal("expected generated LocalRuleSet to have ContainsProcessRule=true")
+	}
+}
+
+func TestCompileVPNBypassModes(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Outbounds = []config.OutboundProfile{
+		{
+			ID:   "p1",
+			Name: "Shared VLESS",
+			Type: config.OutboundVLESS,
+			Host: "proxy.example.com",
+			Port: 443,
+			Secret: "11111111-2222-3333-4444-555555555555",
+			Params: map[string]string{
+				"security": "tls",
+			},
+		},
+	}
+	cfg.Rules[0].Enabled = true // ai_card
+	cfg.Rules[0].Action.OutboundID = "p1"
+	cfg.Rules = append(cfg.Rules, config.RoutingRule{
+		ID:      "custom-1",
+		Source:  "custom",
+		Name:    "Custom App",
+		Enabled: true,
+		Apps: config.RuleApps{
+			Mode:  "match_list",
+			Items: []config.AppMatchItem{{MatchType: config.MatchProcessName, Value: "myapp.exe"}},
+		},
+		Targets: config.RuleTargets{Any: true},
+		Action:  config.RuleAction{Type: config.ActionProxy, OutboundID: "p1"},
+	})
+
+	// 1. Only AI strict bypass + External VPN active
+	cfg.Global.StrictVPNBypassAI = true
+	cfg.Global.StrictVPNBypassAll = false
+	optsAI, err := CompileSingBoxOptions(cfg, CompileContext{
+		PhysicalInterface: "Ethernet",
+		HasExternalVPN:    true,
+	})
+	if err != nil {
+		t.Fatalf("CompileSingBoxOptions AI bypass failed: %v", err)
+	}
+	tunOpts := optsAI.Inbounds[0].Options.(*option.TunInboundOptions)
+	if tunOpts.StrictRoute {
+		t.Fatal("expected StrictRoute=false when HasExternalVPN=true to avoid conflicting with external VPN")
+	}
+	var foundNormal, foundDirectNIC bool
+	for _, ob := range optsAI.Outbounds {
+		if ob.Tag == "out-p1" {
+			foundNormal = true
+			if v, ok := ob.Options.(*option.VLESSOutboundOptions); !ok || v.BindInterface != "" {
+				t.Fatalf("expected out-p1 to stay unbound for non-AI rule, got %+v", ob.Options)
+			}
+		}
+		if ob.Tag == "out-p1-directnic" {
+			foundDirectNIC = true
+			v, ok := ob.Options.(*option.VLESSOutboundOptions)
+			if !ok || v.BindInterface != "Ethernet" {
+				t.Fatalf("expected out-p1-directnic BindInterface=Ethernet, got %+v", ob.Options)
+			}
+			if v.DomainResolver == nil || v.DomainResolver.Server != "dns-physical" {
+				t.Fatalf("expected out-p1-directnic DomainResolver=dns-physical, got %+v", v.DomainResolver)
+			}
+		}
+	}
+	if !foundNormal || !foundDirectNIC {
+		t.Fatalf("expected both out-p1 (%v) and out-p1-directnic (%v) when sharing outbound", foundNormal, foundDirectNIC)
+	}
+	if _, err := optsAI.MarshalJSONContext(include.Context(context.Background())); err != nil {
+		t.Fatalf("MarshalJSONContext AI bypass failed: %v", err)
+	}
+
+	// 2. All proxy rules strict bypass
+	cfg.Global.StrictVPNBypassAll = true
+	optsAll, err := CompileSingBoxOptions(cfg, CompileContext{
+		PhysicalInterface: "Ethernet",
+		HasExternalVPN:    true,
+	})
+	if err != nil {
+		t.Fatalf("CompileSingBoxOptions All bypass failed: %v", err)
+	}
+	for _, ob := range optsAll.Outbounds {
+		if ob.Tag == "out-p1-directnic" {
+			t.Fatal("did not expect duplicate -directnic outbound when StrictVPNBypassAll=true")
+		}
+		if ob.Tag == "out-p1" {
+			v := ob.Options.(*option.VLESSOutboundOptions)
+			if v.BindInterface != "Ethernet" {
+				t.Fatalf("expected out-p1 BindInterface=Ethernet, got %q", v.BindInterface)
+			}
+		}
+	}
+
+	// 3. Both off
+	cfg.Global.StrictVPNBypassAI = false
+	cfg.Global.StrictVPNBypassAll = false
+	optsOff, err := CompileSingBoxOptions(cfg, CompileContext{
+		PhysicalInterface: "Ethernet",
+		HasExternalVPN:    false,
+	})
+	if err != nil {
+		t.Fatalf("CompileSingBoxOptions bypass off failed: %v", err)
+	}
+	for _, ob := range optsOff.Outbounds {
+		if ob.Tag == "out-p1" {
+			if v := ob.Options.(*option.VLESSOutboundOptions); v.BindInterface != "" {
+				t.Fatalf("expected empty BindInterface when both checkboxes off, got %q", v.BindInterface)
+			}
+		}
 	}
 }

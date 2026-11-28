@@ -23,6 +23,8 @@ type CompileContext struct {
 	ChildProcessPaths map[string][]string // rule ID -> discovered child exe paths
 	BrowserPresets    map[string][]string // preset ID -> process names (e.g. "browsers_all")
 	ChildRuleSetDir   string              // optional directory for hot-reloaded child-process LocalRuleSets
+	PhysicalInterface string              // active physical NIC name for strict VPN bypass
+	HasExternalVPN    bool                // true when another VPN adapter is active concurrently
 	DisableAutoRoute  bool                // useful in dry-run / unit tests
 }
 
@@ -122,7 +124,7 @@ func CompileSingBoxOptions(cfg config.AppConfig, cctx CompileContext) (option.Op
 				InterfaceName: cfg.Global.TunInterfaceName,
 				Address:       badoption.Listable[netip.Prefix]{tunPrefix},
 				AutoRoute:     !cctx.DisableAutoRoute,
-				StrictRoute:   !cctx.DisableAutoRoute,
+				StrictRoute:   !cctx.DisableAutoRoute && !cctx.HasExternalVPN,
 				Stack:         "gvisor",
 			},
 		},
@@ -137,33 +139,84 @@ func CompileSingBoxOptions(cfg config.AppConfig, cctx CompileContext) (option.Op
 	}
 	var endpoints []option.Endpoint
 
-	referencedOutbounds := map[string]struct{}{}
+	physicalIF := strings.TrimSpace(cctx.PhysicalInterface)
+	anyBypass := (cfg.Global.StrictVPNBypassAI || cfg.Global.StrictVPNBypassAll) && physicalIF != ""
+
+	normalNeeded := map[string]bool{}
+	bypassNeeded := map[string]bool{}
 	for _, r := range cfg.Rules {
-		if r.Enabled && r.Action.Type == config.ActionProxy && r.Action.OutboundID != "" {
-			referencedOutbounds[r.Action.OutboundID] = struct{}{}
+		if !r.Enabled || r.Action.Type != config.ActionProxy || r.Action.OutboundID == "" {
+			continue
+		}
+		if anyBypass && ruleUsesVPNBypass(cfg.Global, r) {
+			bypassNeeded[r.Action.OutboundID] = true
+		} else {
+			normalNeeded[r.Action.OutboundID] = true
 		}
 	}
 
 	outboundTagMap := map[string]string{}
-	for _, prof := range cfg.Outbounds {
-		if _, needed := referencedOutbounds[prof.ID]; !needed {
-			continue
-		}
+	bypassOutboundTagMap := map[string]string{}
+	firstProxyTag := ""
+	firstBypassTag := ""
+
+	addProfileOutbound := func(prof config.OutboundProfile, tag, bindIF string) error {
 		if prof.Type == config.OutboundWireGuard {
-			ep, epErr := profileToWireGuardEndpoint(prof)
+			ep, epErr := profileToWireGuardEndpoint(prof, tag, bindIF)
 			if epErr != nil {
-				return option.Options{}, fmt.Errorf("wireguard %s: %w", prof.Name, epErr)
+				return fmt.Errorf("wireguard %s: %w", prof.Name, epErr)
 			}
 			endpoints = append(endpoints, ep)
-			outboundTagMap[prof.ID] = ep.Tag
-			continue
+			return nil
 		}
-		ob, obErr := profileToOutbound(prof)
+		ob, obErr := profileToOutbound(prof, tag, bindIF)
 		if obErr != nil {
-			return option.Options{}, fmt.Errorf("outbound %s: %w", prof.Name, obErr)
+			return fmt.Errorf("outbound %s: %w", prof.Name, obErr)
 		}
 		outbounds = append(outbounds, ob)
-		outboundTagMap[prof.ID] = ob.Tag
+		return nil
+	}
+
+	for _, prof := range cfg.Outbounds {
+		needNorm := normalNeeded[prof.ID]
+		needBypass := bypassNeeded[prof.ID]
+		if !needNorm && !needBypass {
+			continue
+		}
+		baseTag := "out-" + prof.ID
+		if needBypass && !needNorm {
+			if err := addProfileOutbound(prof, baseTag, physicalIF); err != nil {
+				return option.Options{}, err
+			}
+			bypassOutboundTagMap[prof.ID] = baseTag
+			outboundTagMap[prof.ID] = baseTag
+			if firstBypassTag == "" {
+				firstBypassTag = baseTag
+			}
+			if firstProxyTag == "" {
+				firstProxyTag = baseTag
+			}
+			continue
+		}
+		if needNorm {
+			if err := addProfileOutbound(prof, baseTag, ""); err != nil {
+				return option.Options{}, err
+			}
+			outboundTagMap[prof.ID] = baseTag
+			if firstProxyTag == "" {
+				firstProxyTag = baseTag
+			}
+		}
+		if needBypass {
+			bypassTag := baseTag + "-directnic"
+			if err := addProfileOutbound(prof, bypassTag, physicalIF); err != nil {
+				return option.Options{}, err
+			}
+			bypassOutboundTagMap[prof.ID] = bypassTag
+			if firstBypassTag == "" {
+				firstBypassTag = bypassTag
+			}
+		}
 	}
 
 	// DNS setup (sing-box 1.14 new DNS server formats)
@@ -174,32 +227,49 @@ func CompileSingBoxOptions(cfg config.AppConfig, cctx CompileContext) (option.Op
 			Options: &option.LocalDNSServerOptions{},
 		},
 	}
-
-	// Pick first active proxy outbound as remote DNS detour if available
-	firstProxyTag := ""
-	for _, tag := range outboundTagMap {
-		firstProxyTag = tag
-		break
-	}
-	remoteDNSOpts := &option.RemoteHTTPSDNSServerOptions{
-		RemoteTLSDNSServerOptions: option.RemoteTLSDNSServerOptions{
-			RemoteDNSServerOptions: option.RemoteDNSServerOptions{
-				DNSServerAddressOptions: option.DNSServerAddressOptions{
-					Server:     "1.1.1.1",
-					ServerPort: 443,
+	if anyBypass {
+		dnsServers = append(dnsServers, option.DNSServerOptions{
+			Type: C.DNSTypeLocal,
+			Tag:  "dns-physical",
+			Options: &option.LocalDNSServerOptions{
+				RawLocalDNSServerOptions: option.RawLocalDNSServerOptions{
+					DialerOptions: option.DialerOptions{
+						AbstractDialerOptions: option.AbstractDialerOptions{
+							BindInterface: physicalIF,
+						},
+					},
 				},
 			},
-		},
-		Path: "/dns-query",
+		})
 	}
-	if firstProxyTag != "" {
-		remoteDNSOpts.Detour = firstProxyTag
+
+	buildRemoteDNS := func(tag, detour string) option.DNSServerOptions {
+		opts := &option.RemoteHTTPSDNSServerOptions{
+			RemoteTLSDNSServerOptions: option.RemoteTLSDNSServerOptions{
+				RemoteDNSServerOptions: option.RemoteDNSServerOptions{
+					DNSServerAddressOptions: option.DNSServerAddressOptions{
+						Server:     "1.1.1.1",
+						ServerPort: 443,
+					},
+				},
+			},
+			Path: "/dns-query",
+		}
+		if detour != "" {
+			opts.Detour = detour
+		}
+		return option.DNSServerOptions{
+			Type:    C.DNSTypeHTTPS,
+			Tag:     tag,
+			Options: opts,
+		}
 	}
-	dnsServers = append(dnsServers, option.DNSServerOptions{
-		Type:    C.DNSTypeHTTPS,
-		Tag:     "dns-remote",
-		Options: remoteDNSOpts,
-	})
+	dnsServers = append(dnsServers, buildRemoteDNS("dns-remote", firstProxyTag))
+	remoteBypassDNSTag := "dns-remote"
+	if anyBypass && firstBypassTag != "" && firstBypassTag != firstProxyTag {
+		remoteBypassDNSTag = "dns-remote-directnic"
+		dnsServers = append(dnsServers, buildRemoteDNS(remoteBypassDNSTag, firstBypassTag))
+	}
 
 	if cfg.Global.FakeIPEnabled {
 		fakeRange := badoption.Prefix(netip.MustParsePrefix("198.18.0.0/15"))
@@ -357,7 +427,14 @@ func CompileSingBoxOptions(cfg config.AppConfig, cctx CompileContext) (option.Op
 				Action: C.RuleActionTypeReject,
 			}
 		case config.ActionProxy:
-			tag, ok := outboundTagMap[r.Action.OutboundID]
+			useBypass := anyBypass && ruleUsesVPNBypass(cfg.Global, r)
+			var tag string
+			var ok bool
+			if useBypass {
+				tag, ok = bypassOutboundTagMap[r.Action.OutboundID]
+			} else {
+				tag, ok = outboundTagMap[r.Action.OutboundID]
+			}
 			if !ok {
 				return option.Options{}, fmt.Errorf("rule %q references unknown outbound %q", r.Name, r.Action.OutboundID)
 			}
@@ -371,6 +448,9 @@ func CompileSingBoxOptions(cfg config.AppConfig, cctx CompileContext) (option.Op
 			// Route DNS for domain-based or app-based proxy rules to FakeIP / Remote DNS
 			if len(raw.Domain) > 0 || len(raw.DomainSuffix) > 0 || len(raw.ProcessName) > 0 || len(raw.ProcessPath) > 0 || len(raw.ProcessPathRegex) > 0 || childTag != "" {
 				dnsTarget := "dns-remote"
+				if useBypass {
+					dnsTarget = remoteBypassDNSTag
+				}
 				if cfg.Global.FakeIPEnabled {
 					dnsTarget = "dns-fakeip"
 				}
@@ -543,17 +623,42 @@ func applyTargetMatchers(raw *option.RawDefaultRule, r config.RoutingRule, cctx 
 	return nil
 }
 
-func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
-	tag := "out-" + p.ID
+func ruleUsesVPNBypass(g config.GlobalConfig, r config.RoutingRule) bool {
+	if r.Action.Type != config.ActionProxy {
+		return false
+	}
+	return g.StrictVPNBypassAll || (g.StrictVPNBypassAI && r.Source == "ai_card")
+}
+
+func makeBypassDialerOptions(bindIF string) option.DialerOptions {
+	if bindIF == "" {
+		return option.DialerOptions{}
+	}
+	return option.DialerOptions{
+		AbstractDialerOptions: option.AbstractDialerOptions{
+			BindInterface: bindIF,
+			DomainResolver: &option.DomainResolveOptions{
+				Server: "dns-physical",
+			},
+		},
+	}
+}
+
+func profileToOutbound(p config.OutboundProfile, tag, bindIF string) (option.Outbound, error) {
+	if tag == "" {
+		tag = "out-" + p.ID
+	}
 	serverOpts := option.ServerOptions{
 		Server:     p.Host,
 		ServerPort: p.Port,
 	}
+	dialerOpts := makeBypassDialerOptions(bindIF)
 
 	switch p.Type {
 	case config.OutboundSOCKS5:
 		opts := &option.SOCKSOutboundOptions{
 			ServerOptions: serverOpts,
+			DialerOptions: dialerOpts,
 			Version:       "5",
 			Username:      p.Username,
 			Password:      p.Password,
@@ -566,6 +671,7 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 	case config.OutboundHTTP, config.OutboundHTTPS:
 		opts := &option.HTTPOutboundOptions{
 			ServerOptions: serverOpts,
+			DialerOptions: dialerOpts,
 			Username:      p.Username,
 			Password:      p.Password,
 		}
@@ -577,6 +683,7 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 	case config.OutboundVLESS:
 		opts := &option.VLESSOutboundOptions{
 			ServerOptions: serverOpts,
+			DialerOptions: dialerOpts,
 			UUID:          p.Secret,
 			Flow:          p.Params["flow"],
 		}
@@ -587,6 +694,7 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 	case config.OutboundTrojan:
 		opts := &option.TrojanOutboundOptions{
 			ServerOptions: serverOpts,
+			DialerOptions: dialerOpts,
 			Password:      p.Secret,
 		}
 		opts.TLS = buildTLSOptions(p)
@@ -600,6 +708,7 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 		}
 		opts := &option.ShadowsocksOutboundOptions{
 			ServerOptions: serverOpts,
+			DialerOptions: dialerOpts,
 			Method:        method,
 			Password:      p.Secret,
 		}
@@ -608,6 +717,7 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 	case config.OutboundHysteria2:
 		opts := &option.Hysteria2OutboundOptions{
 			ServerOptions: serverOpts,
+			DialerOptions: dialerOpts,
 			Password:      p.Secret,
 		}
 		opts.TLS = &option.OutboundTLSOptions{
@@ -625,9 +735,10 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 
 	case config.OutboundTUIC:
 		opts := &option.TUICOutboundOptions{
-			ServerOptions: serverOpts,
-			UUID:          firstNonEmpty(p.Secret, p.Username),
-			Password:      p.Password,
+			ServerOptions:     serverOpts,
+			DialerOptions:     dialerOpts,
+			UUID:              firstNonEmpty(p.Secret, p.Username),
+			Password:          p.Password,
 			CongestionControl: firstNonEmpty(p.Params["congestion_control"], "bbr"),
 		}
 		opts.TLS = &option.OutboundTLSOptions{
@@ -642,7 +753,10 @@ func profileToOutbound(p config.OutboundProfile) (option.Outbound, error) {
 	}
 }
 
-func profileToWireGuardEndpoint(p config.OutboundProfile) (option.Endpoint, error) {
+func profileToWireGuardEndpoint(p config.OutboundProfile, tag, bindIF string) (option.Endpoint, error) {
+	if tag == "" {
+		tag = "out-" + p.ID
+	}
 	var addrs []netip.Prefix
 	for _, raw := range strings.Split(p.Params["address"], ",") {
 		raw = strings.TrimSpace(raw)
@@ -681,9 +795,10 @@ func profileToWireGuardEndpoint(p config.OutboundProfile) (option.Endpoint, erro
 
 	return option.Endpoint{
 		Type: C.TypeWireGuard,
-		Tag:  "out-" + p.ID,
+		Tag:  tag,
 		Options: &option.WireGuardEndpointOptions{
-			MTU:        mtu,
+			DialerOptions: makeBypassDialerOptions(bindIF),
+			MTU:           mtu,
 			Address:    addrs,
 			PrivateKey: p.Secret,
 			Peers: []option.WireGuardPeer{
